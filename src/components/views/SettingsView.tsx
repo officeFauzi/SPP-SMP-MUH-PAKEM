@@ -1,44 +1,45 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Save,
-  Copy,
-  Check,
-  RefreshCw,
-  LogOut,
-  FileSpreadsheet,
   Upload,
   Trash2,
+  Download,
+  HardDrive,
+  FileSpreadsheet,
+  FolderOpen,
+  RotateCcw,
 } from 'lucide-react';
-import { SchoolSettings, SpreadsheetInfo } from '../../types';
+import { SchoolData, SchoolSettings } from '../../types';
 import { SchoolLogo } from '../SchoolLogo';
 
 interface SettingsViewProps {
-  settings: SchoolSettings;
-  spreadsheet: SpreadsheetInfo;
-  userEmail: string;
+  data: SchoolData;
   logoSrc: string | null;
   onUpdateLocalLogo: (dataUrl: string | null) => void;
   onSaveSettings: (next: SchoolSettings) => void;
-  onRefresh: () => void;
-  onChangeSpreadsheet: () => void;
-  onLogout: () => void;
+  onDownloadBackup: () => void;
+  onRestoreBackup: (file: File) => void;
+  onExportStudentsCsv: () => void;
+  onExportTransactionsCsv: () => void;
+  onResetAllData: () => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
-  settings,
-  spreadsheet,
-  userEmail,
+  data,
   logoSrc,
   onUpdateLocalLogo,
   onSaveSettings,
-  onRefresh,
-  onChangeSpreadsheet,
-  onLogout,
+  onDownloadBackup,
+  onRestoreBackup,
+  onExportStudentsCsv,
+  onExportTransactionsCsv,
+  onResetAllData,
 }) => {
+  const { settings } = data;
   const [form, setForm] = useState<SchoolSettings>(settings);
-  const [copiedUrl, setCopiedUrl] = useState(false);
   const [logoError, setLogoError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const backupInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setForm(settings);
@@ -48,7 +49,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     e.preventDefault();
     onSaveSettings({
       ...form,
-      namaSekolah: form.namaSekolah.trim(),
+      namaSekolah: form.namaSekolah.trim() || 'SMP Anda',
       alamatSekolah: form.alamatSekolah.trim(),
       teleponSekolah: form.teleponSekolah.trim(),
       tahunAjaran: form.tahunAjaran.trim(),
@@ -103,14 +104,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     e.target.value = '';
   };
 
-  const handleCopyUrl = async () => {
-    try {
-      await navigator.clipboard.writeText(spreadsheet.url);
-      setCopiedUrl(true);
-      setTimeout(() => setCopiedUrl(false), 2000);
-    } catch {
-      // ignore clipboard errors
+  const handleBackupFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      onRestoreBackup(file);
     }
+    e.target.value = '';
   };
 
   const effectivePreviewLogo = logoSrc || form.logoUrl || null;
@@ -134,12 +133,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             size="xl"
           />
           <div className="min-w-0 flex-1">
-            <p className="text-sm font-semibold text-[#0F2952]">
-              Logo Sekolah
-            </p>
+            <p className="text-sm font-semibold text-[#0F2952]">Logo Sekolah</p>
             <p className="mt-0.5 text-xs text-[#64748B]">
               Format PNG/JPG/WebP (maks. 3 MB). Disimpan langsung di perangkat ini
-              dan ikut terpasang pada kuitansi PDF.
+              dan ikut terpasang pada kuitansi PDF serta file backup.
             </p>
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <input
@@ -296,29 +293,86 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="glass-panel rounded-2xl p-6">
           <div className="flex items-start gap-3">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-100 text-[#1D4ED8]">
-              <FileSpreadsheet className="h-5 w-5" />
+              <HardDrive className="h-5 w-5" />
             </div>
             <div className="min-w-0 flex-1">
               <h2 className="text-base font-semibold text-[#0F2952]">
-                Spreadsheet Terhubung
+                Backup &amp; Pulihkan Data
               </h2>
-              <p className="mt-0.5 truncate text-sm text-[#475569]">
-                {spreadsheet.title}
+              <p className="mt-0.5 text-xs text-[#64748B]">
+                Data tersimpan otomatis di browser perangkat ini tanpa perlu login.
+                Rutin simpan file backup agar aman dan mudah dipindahkan ke laptop lain.
               </p>
             </div>
           </div>
 
-          <div className="glass-subtle mt-4 space-y-2 rounded-xl p-3.5 text-xs">
+          <div className="glass-subtle mt-4 grid grid-cols-2 gap-3 rounded-xl p-3.5 text-xs">
             <div>
-              <span className="text-[#64748B]">ID Spreadsheet</span>
-              <p className="mt-0.5 break-all font-mono text-[#0F172A]">
-                {spreadsheet.spreadsheetId}
+              <span className="text-[#64748B]">Total Siswa</span>
+              <p className="mt-0.5 font-mono text-base font-bold text-[#0F2952]">
+                {data.students.length}
               </p>
             </div>
             <div>
-              <span className="text-[#64748B]">Daftar Sheet</span>
-              <p className="mt-0.5 font-mono text-[#1E3A8A]">
-                {spreadsheet.sheetNames.join(', ')}
+              <span className="text-[#64748B]">Jenis Kegiatan</span>
+              <p className="mt-0.5 font-mono text-base font-bold text-[#0F2952]">
+                {data.activities.length}
+              </p>
+            </div>
+            <div>
+              <span className="text-[#64748B]">Bayar SPP</span>
+              <p className="mt-0.5 font-mono text-base font-bold text-[#1D4ED8]">
+                {data.sppPayments.length}
+              </p>
+            </div>
+            <div>
+              <span className="text-[#64748B]">Bayar Kegiatan</span>
+              <p className="mt-0.5 font-mono text-base font-bold text-[#1D4ED8]">
+                {data.activityPayments.length}
+              </p>
+            </div>
+          </div>
+
+          <input
+            ref={backupInputRef}
+            type="file"
+            accept="application/json,.json"
+            onChange={handleBackupFileChange}
+            className="hidden"
+          />
+
+          <div className="mt-4 flex flex-col gap-2">
+            <button
+              type="button"
+              onClick={onDownloadBackup}
+              className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#1D4ED8] to-[#1E40AF] px-4 text-xs font-semibold text-white shadow-sm hover:from-[#1E40AF] hover:to-[#0F2952]"
+            >
+              <Download className="h-4 w-4" />
+              <span>Simpan Backup Lengkap (.json)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => backupInputRef.current?.click()}
+              className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-blue-200 bg-white/85 px-4 text-xs font-semibold text-[#1E3A8A] hover:bg-white"
+            >
+              <FolderOpen className="h-4 w-4" />
+              <span>Pulihkan dari File Backup (.json)</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="glass-panel rounded-2xl p-6">
+          <div className="flex items-start gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-100 text-[#1D4ED8]">
+              <FileSpreadsheet className="h-5 w-5" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <h3 className="text-sm font-semibold text-[#0F2952]">
+                Export Excel / Google Sheets (CSV)
+              </h3>
+              <p className="mt-0.5 text-xs text-[#64748B]">
+                Unduh file CSV yang bisa langsung dibuka di Microsoft Excel atau
+                diunggah ke Google Sheets.
               </p>
             </div>
           </div>
@@ -326,49 +380,36 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div className="mt-4 flex flex-wrap gap-2">
             <button
               type="button"
-              onClick={handleCopyUrl}
+              onClick={onExportStudentsCsv}
               className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-blue-200 bg-white/85 px-3.5 text-xs font-medium text-[#1E3A8A] hover:bg-white"
             >
-              {copiedUrl ? (
-                <>
-                  <Check className="h-3.5 w-3.5 text-[#1D4ED8]" />
-                  <span>Tautan Disalin</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="h-3.5 w-3.5" />
-                  <span>Salin Link Sheets</span>
-                </>
-              )}
+              <Download className="h-3.5 w-3.5" />
+              <span>CSV Data Siswa</span>
             </button>
             <button
               type="button"
-              onClick={onRefresh}
+              onClick={onExportTransactionsCsv}
               className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-blue-200 bg-white/85 px-3.5 text-xs font-medium text-[#1E3A8A] hover:bg-white"
             >
-              <RefreshCw className="h-3.5 w-3.5" />
-              <span>Muat Ulang Data</span>
-            </button>
-            <button
-              type="button"
-              onClick={onChangeSpreadsheet}
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white/85 px-3.5 text-xs font-medium text-[#334155] hover:bg-white"
-            >
-              Ganti Spreadsheet
+              <Download className="h-3.5 w-3.5" />
+              <span>CSV Semua Pembayaran</span>
             </button>
           </div>
         </div>
 
         <div className="glass-panel rounded-2xl p-6">
-          <h3 className="text-sm font-semibold text-[#0F2952]">Akun Google</h3>
-          <p className="mt-1 text-xs text-[#475569]">{userEmail}</p>
+          <h3 className="text-sm font-semibold text-[#0F2952]">Reset Data Lokal</h3>
+          <p className="mt-1 text-xs text-[#64748B]">
+            Menghapus seluruh data siswa, transaksi, dan kegiatan dari browser ini.
+            Pastikan Anda sudah menyimpan file backup terlebih dahulu.
+          </p>
           <button
             type="button"
-            onClick={onLogout}
+            onClick={onResetAllData}
             className="mt-4 inline-flex h-9 items-center gap-1.5 rounded-xl border border-red-200 bg-red-50/80 px-3.5 text-xs font-medium text-red-700 hover:bg-red-100"
           >
-            <LogOut className="h-3.5 w-3.5" />
-            <span>Keluar Akun Google</span>
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span>Hapus Semua Data</span>
           </button>
         </div>
       </section>

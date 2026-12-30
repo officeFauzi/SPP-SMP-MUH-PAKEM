@@ -254,7 +254,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <p className="text-sm text-[#475569] tabular-nums">
           Total <strong className="text-[#0F2952]">{data.students.length}</strong> siswa
-          terdaftar di spreadsheet
+          terdaftar
         </p>
         <div className="flex flex-wrap items-center gap-2">
           <button

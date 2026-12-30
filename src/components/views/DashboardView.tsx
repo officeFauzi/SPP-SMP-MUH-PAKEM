@@ -101,7 +101,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
             <div className="max-w-xl">
               <h2 className="text-base font-semibold text-[#0F2952]">
-                Spreadsheet sekolah Anda siap digunakan
+                KasSekolah siap digunakan
               </h2>
               <p className="mt-1 text-sm text-[#475569]">
                 Mulai dengan menambahkan data siswa (satuan atau impor dari Excel)

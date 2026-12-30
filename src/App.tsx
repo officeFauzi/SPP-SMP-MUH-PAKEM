@@ -1,19 +1,16 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { User } from 'firebase/auth';
+import React, { useCallback, useRef, useState } from 'react';
 import {
   LayoutDashboard,
   WalletCards,
   Users,
   FileBarChart2,
   Settings,
-  RefreshCw,
+  Download,
   Menu,
   X,
-  LogOut,
-  FileSpreadsheet,
+  HardDrive,
   AlertCircle,
   CheckCircle2,
-  Loader2,
 } from 'lucide-react';
 import {
   ActivityPaymentRecord,
@@ -24,42 +21,20 @@ import {
   ReceiptData,
   SchoolData,
   SchoolSettings,
-  SpreadsheetInfo,
   SppPaymentRecord,
   StudentRecord,
 } from './types';
 import {
-  clearAccessToken,
-  getAccessToken,
-  googleSignIn,
-  initAuth,
-  logout,
-} from './lib/firebaseAuth';
-import {
-  REQUIRED_TABS,
-  SheetsApiError,
-  TAB_ACTIVITIES,
-  TAB_ACTIVITY_PAYMENTS,
-  TAB_SPP,
-  TAB_STUDENTS,
-  appendActivity,
-  appendActivityPayment,
-  appendSppPayments,
-  appendStudents,
-  createSchoolSpreadsheet,
-  deleteMultipleSheetRows,
-  deleteSheetRow,
-  fetchAllSchoolData,
-  getSpreadsheetMetadata,
-  initializeMissingTabs,
-  saveSchoolSettings,
-  updateActivity,
-  updateStudent,
-} from './lib/sheetsService';
-import { formatRupiah, getDefaultAcademicYear } from './utils/format';
+  CUSTOM_LOGO_STORAGE_KEY,
+  createEmptySchoolData,
+  downloadBackupJson,
+  loadLocalSchoolData,
+  nextRowIndex,
+  parseBackupJson,
+  saveLocalSchoolData,
+} from './lib/localStore';
+import { downloadCsv, formatDateIndo, formatRupiah, getTodayISO } from './utils/format';
 import { SchoolLogo } from './components/SchoolLogo';
-import { SignedOutLanding } from './components/SignedOutLanding';
-import { ConnectSheetView } from './components/ConnectSheetView';
 import { ConfirmModal } from './components/ConfirmModal';
 import { ReceiptModal } from './components/ReceiptModal';
 import { DashboardView } from './components/views/DashboardView';
@@ -67,9 +42,6 @@ import { PaymentSubTab, PaymentsView } from './components/views/PaymentsView';
 import { StudentsView } from './components/views/StudentsView';
 import { ReportsView } from './components/views/ReportsView';
 import { SettingsView } from './components/views/SettingsView';
-
-const SPREADSHEET_STORAGE_KEY = 'kassekolah_spreadsheet_id';
-const CUSTOM_LOGO_STORAGE_KEY = 'kassekolah_custom_logo';
 
 const NAV_ITEMS: {
   id: NavTab;
@@ -83,39 +55,10 @@ const NAV_ITEMS: {
   { id: 'pengaturan', label: 'Pengaturan', icon: Settings },
 ];
 
-const EMPTY_DATA: SchoolData = {
-  settings: {
-    namaSekolah: 'SMP Anda',
-    alamatSekolah: '',
-    teleponSekolah: '',
-    tahunAjaran: getDefaultAcademicYear(),
-    nominalSppDefault: 250000,
-    namaBendahara: '',
-  },
-  students: [],
-  sppPayments: [],
-  activities: [],
-  activityPayments: [],
-};
-
 export default function App() {
-  const [isCheckingAuth, setIsCheckingAuth] = useState(true);
-  const [needsAuth, setNeedsAuth] = useState(true);
-  const [user, setUser] = useState<User | null>(null);
-  const [token, setToken] = useState<string | null>(null);
-  const [isLoggingIn, setIsLoggingIn] = useState(false);
-  const [authNotice, setAuthNotice] = useState<string | null>(null);
-
-  const [spreadsheetId, setSpreadsheetId] = useState<string | null>(() => {
-    try {
-      return localStorage.getItem(SPREADSHEET_STORAGE_KEY);
-    } catch {
-      return null;
-    }
-  });
-  const [spreadsheetInfo, setSpreadsheetInfo] = useState<SpreadsheetInfo | null>(null);
-  const [sheetIdMap, setSheetIdMap] = useState<Record<string, number>>({});
-  const [schoolData, setSchoolData] = useState<SchoolData>(EMPTY_DATA);
+  const [schoolData, setSchoolData] = useState<SchoolData>(() => loadLocalSchoolData());
+  const dataRef = useRef<SchoolData>(schoolData);
+  dataRef.current = schoolData;
   const [customLogo, setCustomLogo] = useState<string | null>(() => {
     try {
       return localStorage.getItem(CUSTOM_LOGO_STORAGE_KEY);
@@ -123,28 +66,6 @@ export default function App() {
       return null;
     }
   });
-  const [isLoadingData, setIsLoadingData] = useState(false);
-  const [sheetError, setSheetError] = useState<string | null>(null);
-
-  const effectiveLogo = customLogo || schoolData.settings.logoUrl || null;
-
-  const handleUpdateLocalLogo = useCallback(
-    (dataUrl: string | null) => {
-      setCustomLogo(dataUrl);
-      try {
-        if (dataUrl) localStorage.setItem(CUSTOM_LOGO_STORAGE_KEY, dataUrl);
-        else localStorage.removeItem(CUSTOM_LOGO_STORAGE_KEY);
-      } catch {
-        // ignore storage quota errors
-      }
-      setToast({
-        type: 'success',
-        message: dataUrl ? 'Logo sekolah berhasil diperbarui.' : 'Logo sekolah dihapus.',
-      });
-      setTimeout(() => setToast(null), 3000);
-    },
-    []
-  );
 
   const [activeTab, setActiveTab] = useState<NavTab>('ringkasan');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -159,6 +80,8 @@ export default function App() {
     activityId?: string;
   } | null>(null);
 
+  const effectiveLogo = customLogo || schoolData.settings.logoUrl || null;
+
   const showToast = useCallback((type: 'success' | 'error', message: string) => {
     setToast({ type, message });
     setTimeout(() => {
@@ -166,196 +89,40 @@ export default function App() {
     }, 3500);
   }, []);
 
-  const handleApiError = useCallback(
-    (err: unknown) => {
-      if (err instanceof SheetsApiError && err.status === 401) {
-        clearAccessToken();
-        setToken(null);
-        setNeedsAuth(true);
-        setAuthNotice('Sesi Google Anda berakhir. Silakan masuk kembali untuk melanjutkan.');
-        return;
+  const persistSchoolData = useCallback(
+    (updater: (prev: SchoolData) => SchoolData): boolean => {
+      try {
+        const nextData = updater(dataRef.current);
+        saveLocalSchoolData(nextData);
+        dataRef.current = nextData;
+        setSchoolData(nextData);
+        return true;
+      } catch (err) {
+        const message =
+          err instanceof Error
+            ? err.message
+            : 'Gagal menyimpan data di penyimpanan browser.';
+        showToast('error', message);
+        return false;
       }
-      const message =
-        err instanceof Error
-          ? err.message
-          : 'Terjadi kesalahan saat menghubungi Google Sheets.';
-      setSheetError(message);
-      showToast('error', message);
     },
     [showToast]
   );
 
-  useEffect(() => {
-    const unsubscribe = initAuth(
-      (signedInUser, accessToken) => {
-        setUser(signedInUser);
-        setToken(accessToken);
-        setNeedsAuth(false);
-        setIsCheckingAuth(false);
-      },
-      () => {
-        setUser(null);
-        setToken(null);
-        setNeedsAuth(true);
-        setIsCheckingAuth(false);
-      }
-    );
-    return unsubscribe;
-  }, []);
-
-  const loadSheetData = useCallback(
-    async (id: string, accessToken: string) => {
-      setIsLoadingData(true);
-      setSheetError(null);
+  const handleUpdateLocalLogo = useCallback(
+    (dataUrl: string | null) => {
+      setCustomLogo(dataUrl);
       try {
-        const result = await fetchAllSchoolData(
-          id,
-          accessToken,
-          user?.displayName ? `SMP (${user.displayName})` : 'SMP Anda'
-        );
-        setSpreadsheetInfo(result.info);
-        setSheetIdMap(result.sheetIdMap);
-        setSchoolData(result.data);
-      } catch (err) {
-        handleApiError(err);
-      } finally {
-        setIsLoadingData(false);
+        if (dataUrl) localStorage.setItem(CUSTOM_LOGO_STORAGE_KEY, dataUrl);
+        else localStorage.removeItem(CUSTOM_LOGO_STORAGE_KEY);
+      } catch {
+        showToast('error', 'Ukuran logo terlalu besar untuk penyimpanan browser.');
+        return;
       }
+      showToast('success', dataUrl ? 'Logo sekolah berhasil diperbarui.' : 'Logo sekolah dihapus.');
     },
-    [handleApiError, user?.displayName]
+    [showToast]
   );
-
-  useEffect(() => {
-    if (!needsAuth && token && spreadsheetId && !spreadsheetInfo && !isLoadingData) {
-      loadSheetData(spreadsheetId, token);
-    }
-  }, [needsAuth, token, spreadsheetId, spreadsheetInfo, isLoadingData, loadSheetData]);
-
-  const handleLogin = async () => {
-    setIsLoggingIn(true);
-    setAuthNotice(null);
-    try {
-      const result = await googleSignIn();
-      setUser(result.user);
-      setToken(result.accessToken);
-      setNeedsAuth(false);
-      if (spreadsheetId) {
-        await loadSheetData(spreadsheetId, result.accessToken);
-      }
-    } catch {
-      setAuthNotice(
-        'Proses masuk Google dibatalkan atau terblokir. Izinkan pop-up browser lalu coba lagi.'
-      );
-    } finally {
-      setIsLoggingIn(false);
-    }
-  };
-
-  const handleLogout = async () => {
-    await logout();
-    setUser(null);
-    setToken(null);
-    setNeedsAuth(true);
-    setSpreadsheetInfo(null);
-    setSchoolData(EMPTY_DATA);
-  };
-
-  const saveSpreadsheetPointer = (id: string | null) => {
-    setSpreadsheetId(id);
-    try {
-      if (id) localStorage.setItem(SPREADSHEET_STORAGE_KEY, id);
-      else localStorage.removeItem(SPREADSHEET_STORAGE_KEY);
-    } catch {
-      // ignore storage errors
-    }
-  };
-
-  const handleCreateSpreadsheet = async (title: string, settings: SchoolSettings) => {
-    const activeToken = getAccessToken() || token;
-    if (!activeToken) return;
-    setConfirmState({
-      open: true,
-      title: 'Buat spreadsheet baru di Google Sheets?',
-      description: `Aplikasi akan membuat file Google Sheets "${title}" di akun Google Anda lengkap dengan lembar kerja Data_Siswa, Pembayaran_SPP, Jenis_Kegiatan, Pembayaran_Kegiatan, dan Pengaturan.`,
-      details: [
-        { label: 'Nama Sekolah', value: settings.namaSekolah },
-        { label: 'Tahun Ajaran', value: settings.tahunAjaran },
-        { label: 'Tarif SPP Default', value: formatRupiah(settings.nominalSppDefault) },
-      ],
-      confirmLabel: 'Ya, Buat Spreadsheet',
-      onConfirm: async () => {
-        try {
-          setIsLoadingData(true);
-          const info = await createSchoolSpreadsheet(title, settings, activeToken);
-          saveSpreadsheetPointer(info.spreadsheetId);
-          setSpreadsheetInfo(info);
-          await loadSheetData(info.spreadsheetId, activeToken);
-          showToast('success', 'Spreadsheet baru berhasil dibuat dan terhubung.');
-        } catch (err) {
-          handleApiError(err);
-        } finally {
-          setIsLoadingData(false);
-        }
-      },
-    });
-  };
-
-  const handleConnectExisting = async (id: string) => {
-    const activeToken = getAccessToken() || token;
-    if (!activeToken) return;
-    setSheetError(null);
-    try {
-      const { info } = await getSpreadsheetMetadata(id, activeToken);
-      const missing = REQUIRED_TABS.filter((t) => !info.sheetNames.includes(t));
-      if (missing.length > 0) {
-        setConfirmState({
-          open: true,
-          title: 'Siapkan lembar kerja yang belum ada?',
-          description: `Spreadsheet "${info.title}" belum memiliki ${missing.length} sheet wajib (${missing.join(', ')}). Tambahkan sheet tersebut sekarang? Data di tab lain tidak akan diubah.`,
-          details: [
-            { label: 'Judul File', value: info.title },
-            { label: 'Sheet Ditambahkan', value: `${missing.length} sheet` },
-          ],
-          confirmLabel: 'Ya, Tambahkan & Hubungkan',
-          onConfirm: async () => {
-            try {
-              setIsLoadingData(true);
-              await initializeMissingTabs(
-                id,
-                info.sheetNames,
-                {
-                  ...EMPTY_DATA.settings,
-                  namaSekolah: info.title,
-                  namaBendahara: user?.displayName ?? '',
-                },
-                activeToken
-              );
-              saveSpreadsheetPointer(id);
-              await loadSheetData(id, activeToken);
-              showToast('success', 'Spreadsheet berhasil terhubung.');
-            } catch (err) {
-              handleApiError(err);
-            } finally {
-              setIsLoadingData(false);
-            }
-          },
-        });
-      } else {
-        saveSpreadsheetPointer(id);
-        await loadSheetData(id, activeToken);
-        showToast('success', `Terhubung ke "${info.title}".`);
-      }
-    } catch (err) {
-      handleApiError(err);
-    }
-  };
-
-  const refreshData = async () => {
-    const activeToken = getAccessToken() || token;
-    if (!activeToken || !spreadsheetId) return;
-    await loadSheetData(spreadsheetId, activeToken);
-    showToast('success', 'Data diperbarui dari Google Sheets.');
-  };
 
   // --- Unified Payment Submission (SPP + Activity combined in 1 checkout & 1 receipt!) ---
   const handleSubmitUnifiedPayment = (
@@ -363,85 +130,47 @@ export default function App() {
     activityRows: Omit<ActivityPaymentRecord, 'rowIndex'>[],
     onSuccessReceipt: ReceiptData
   ) => {
-    const activeToken = getAccessToken() || token;
-    if (!activeToken || !spreadsheetId) return;
+    const ok = persistSchoolData((prev) => {
+      let nextSppIdx = nextRowIndex(prev.sppPayments);
+      const newSppRows: SppPaymentRecord[] = sppRows.map((row) => ({
+        ...row,
+        rowIndex: nextSppIdx++,
+      }));
 
-    const details: { label: string; value: string }[] = [
-      { label: 'No. Kuitansi', value: onSuccessReceipt.idTransaksi },
-      { label: 'Siswa', value: `${onSuccessReceipt.namaSiswa} (${onSuccessReceipt.kelas})` },
-    ];
-    if (sppRows.length > 0) {
-      details.push({
-        label: 'SPP Bulanan',
-        value: sppRows.map((p) => p.bulan).join(', '),
-      });
-    }
-    if (activityRows.length > 0) {
-      details.push({
-        label: 'Uang Kegiatan',
-        value: activityRows.map((p) => p.namaKegiatan).join(', '),
-      });
-    }
-    details.push({ label: 'Metode', value: onSuccessReceipt.metode });
-    details.push({ label: 'Total Bayar', value: formatRupiah(onSuccessReceipt.total) });
+      let nextActIdx = nextRowIndex(prev.activityPayments);
+      const newActRows: ActivityPaymentRecord[] = activityRows.map((row) => ({
+        ...row,
+        rowIndex: nextActIdx++,
+      }));
 
-    setConfirmState({
-      open: true,
-      title:
-        onSuccessReceipt.jenis === 'Gabungan'
-          ? 'Simpan pembayaran gabungan SPP & kegiatan?'
-          : 'Simpan pembayaran ke Google Sheets?',
-      description:
-        onSuccessReceipt.jenis === 'Gabungan'
-          ? `${sppRows.length} baris SPP dan ${activityRows.length} baris uang kegiatan akan dicatat dengan satu nomor kuitansi gabungan.`
-          : 'Transaksi ini akan langsung ditambahkan ke Google Sheets sekolah Anda.',
-      details,
-      confirmLabel: 'Simpan & Buka Kuitansi',
-      onConfirm: async () => {
-        try {
-          if (sppRows.length > 0) {
-            await appendSppPayments(spreadsheetId, sppRows, activeToken);
-          }
-          for (const row of activityRows) {
-            await appendActivityPayment(spreadsheetId, row, activeToken);
-          }
-          await loadSheetData(spreadsheetId, activeToken);
-          showToast(
-            'success',
-            onSuccessReceipt.jenis === 'Gabungan'
-              ? 'Pembayaran gabungan berhasil dicatat.'
-              : 'Pembayaran berhasil dicatat.'
-          );
-          setReceipt(onSuccessReceipt);
-        } catch (err) {
-          handleApiError(err);
-        }
-      },
+      return {
+        ...prev,
+        sppPayments: [...prev.sppPayments, ...newSppRows],
+        activityPayments: [...prev.activityPayments, ...newActRows],
+      };
     });
+
+    if (ok) {
+      showToast(
+        'success',
+        onSuccessReceipt.jenis === 'Gabungan'
+          ? 'Pembayaran gabungan berhasil dicatat.'
+          : 'Pembayaran berhasil dicatat.'
+      );
+      setReceipt(onSuccessReceipt);
+    }
   };
 
   const handleDeleteGroupedTx = (tx: GroupedTransaction) => {
-    const activeToken = getAccessToken() || token;
-    if (!activeToken || !spreadsheetId) return;
-
-    const deletions: { sheetId: number; rowIndex: number }[] = [];
-    const sppSheetId = sheetIdMap[TAB_SPP];
-    const actSheetId = sheetIdMap[TAB_ACTIVITY_PAYMENTS];
-
-    if (sppSheetId !== undefined) {
-      tx.sppRows.forEach((r) => deletions.push({ sheetId: sppSheetId, rowIndex: r.rowIndex }));
-    }
-    if (actSheetId !== undefined) {
-      tx.activityRows.forEach((r) =>
-        deletions.push({ sheetId: actSheetId, rowIndex: r.rowIndex })
-      );
-    }
-    if (deletions.length === 0) return;
+    const sppRowsToDelete = new Set(tx.sppRows.map((r) => r.rowIndex));
+    const actRowsToDelete = new Set(tx.activityRows.map((r) => r.rowIndex));
+    const totalRows = sppRowsToDelete.size + actRowsToDelete.size;
+    if (totalRows === 0) return;
 
     setConfirmState({
       open: true,
       title: `Hapus kuitansi ${tx.groupId}?`,
-      description: `${deletions.length} baris transaksi (${tx.sppRows.length} SPP, ${tx.activityRows.length} kegiatan) akan dihapus permanen dari Google Sheets.`,
+      description: `${totalRows} baris transaksi (${tx.sppRows.length} SPP, ${tx.activityRows.length} kegiatan) akan dihapus permanen dari perangkat ini.`,
       details: [
         { label: 'Siswa', value: `${tx.namaSiswa} (${tx.kelas})` },
         { label: 'Jenis', value: tx.jenis },
@@ -449,128 +178,66 @@ export default function App() {
       ],
       confirmLabel: 'Hapus Kuitansi',
       variant: 'danger',
-      onConfirm: async () => {
-        try {
-          await deleteMultipleSheetRows(spreadsheetId, deletions, activeToken);
-          await loadSheetData(spreadsheetId, activeToken);
-          showToast('success', `Kuitansi ${tx.groupId} berhasil dihapus.`);
-        } catch (err) {
-          handleApiError(err);
-        }
+      onConfirm: () => {
+        const ok = persistSchoolData((prev) => ({
+          ...prev,
+          sppPayments: prev.sppPayments.filter((r) => !sppRowsToDelete.has(r.rowIndex)),
+          activityPayments: prev.activityPayments.filter((r) => !actRowsToDelete.has(r.rowIndex)),
+        }));
+        if (ok) showToast('success', `Kuitansi ${tx.groupId} berhasil dihapus.`);
       },
     });
   };
 
   const handleSaveSettings = (next: SchoolSettings) => {
-    const activeToken = getAccessToken() || token;
-    if (!activeToken || !spreadsheetId) return;
-    setConfirmState({
-      open: true,
-      title: 'Perbarui pengaturan sekolah di spreadsheet?',
-      description:
-        'Perubahan profil sekolah, tahun ajaran aktif, dan tarif SPP default akan disimpan ke tab Pengaturan.',
-      details: [
-        { label: 'Nama Sekolah', value: next.namaSekolah },
-        { label: 'Tahun Ajaran', value: next.tahunAjaran },
-        { label: 'Tarif SPP Default', value: formatRupiah(next.nominalSppDefault) },
-      ],
-      confirmLabel: 'Simpan Pengaturan',
-      onConfirm: async () => {
-        try {
-          await saveSchoolSettings(spreadsheetId, next, activeToken);
-          await loadSheetData(spreadsheetId, activeToken);
-          showToast('success', 'Pengaturan berhasil disimpan ke Google Sheets.');
-        } catch (err) {
-          handleApiError(err);
-        }
-      },
-    });
+    const ok = persistSchoolData((prev) => ({
+      ...prev,
+      settings: next,
+    }));
+    if (ok) showToast('success', 'Pengaturan sekolah berhasil disimpan.');
   };
 
   const handleAddStudents = (students: Omit<StudentRecord, 'rowIndex'>[]) => {
-    const activeToken = getAccessToken() || token;
-    if (!activeToken || !spreadsheetId) return;
-    const isBulk = students.length > 1;
-    setConfirmState({
-      open: true,
-      title: isBulk
-        ? `Tambahkan ${students.length} siswa ke Google Sheets?`
-        : `Tambahkan siswa "${students[0]?.namaLengkap}"?`,
-      description: isBulk
-        ? `${students.length} baris siswa baru akan ditambahkan ke tab Data_Siswa.`
-        : 'Data siswa baru akan ditambahkan ke tab Data_Siswa di spreadsheet Anda.',
-      details: isBulk
-        ? [
-            { label: 'Jumlah Siswa', value: `${students.length} siswa` },
-            { label: 'Sheet Tujuan', value: TAB_STUDENTS },
-          ]
-        : [
-            { label: 'NIS', value: students[0]?.nis ?? '-' },
-            { label: 'Kelas', value: students[0]?.kelas ?? '-' },
-            { label: 'Tarif SPP', value: formatRupiah(students[0]?.nominalSpp ?? 0) },
-          ],
-      confirmLabel: isBulk ? `Impor ${students.length} Siswa` : 'Simpan Siswa',
-      onConfirm: async () => {
-        try {
-          await appendStudents(spreadsheetId, students, activeToken);
-          await loadSheetData(spreadsheetId, activeToken);
-          showToast('success', `${students.length} data siswa berhasil disimpan.`);
-        } catch (err) {
-          handleApiError(err);
-        }
-      },
+    const ok = persistSchoolData((prev) => {
+      let nextIdx = nextRowIndex(prev.students);
+      const newRows: StudentRecord[] = students.map((s) => ({
+        ...s,
+        rowIndex: nextIdx++,
+      }));
+      return {
+        ...prev,
+        students: [...prev.students, ...newRows],
+      };
     });
+    if (ok) showToast('success', `${students.length} data siswa berhasil disimpan.`);
   };
 
   const handleUpdateStudent = (student: StudentRecord) => {
-    const activeToken = getAccessToken() || token;
-    if (!activeToken || !spreadsheetId) return;
-    setConfirmState({
-      open: true,
-      title: `Perbarui data siswa "${student.namaLengkap}"?`,
-      description: `Baris ${student.rowIndex} pada tab Data_Siswa akan diperbarui.`,
-      details: [
-        { label: 'NIS', value: student.nis },
-        { label: 'Kelas', value: student.kelas },
-        { label: 'Tarif SPP', value: formatRupiah(student.nominalSpp) },
-        { label: 'Status', value: student.status },
-      ],
-      confirmLabel: 'Perbarui Data',
-      onConfirm: async () => {
-        try {
-          await updateStudent(spreadsheetId, student, activeToken);
-          await loadSheetData(spreadsheetId, activeToken);
-          showToast('success', 'Data siswa berhasil diperbarui.');
-        } catch (err) {
-          handleApiError(err);
-        }
-      },
-    });
+    const ok = persistSchoolData((prev) => ({
+      ...prev,
+      students: prev.students.map((s) => (s.rowIndex === student.rowIndex ? student : s)),
+    }));
+    if (ok) showToast('success', 'Data siswa berhasil diperbarui.');
   };
 
   const handleDeleteStudent = (student: StudentRecord) => {
-    const activeToken = getAccessToken() || token;
-    const sheetId = sheetIdMap[TAB_STUDENTS];
-    if (!activeToken || !spreadsheetId || sheetId === undefined) return;
     setConfirmState({
       open: true,
       title: `Hapus siswa "${student.namaLengkap}"?`,
       description:
-        'Baris data siswa akan dihapus permanen dari tab Data_Siswa. Riwayat pembayaran lama tetap tersimpan.',
+        'Data siswa akan dihapus dari daftar siswa. Riwayat pembayaran sebelumnya tetap tersimpan.',
       details: [
         { label: 'NIS', value: student.nis },
         { label: 'Kelas', value: student.kelas },
       ],
       confirmLabel: 'Hapus Siswa',
       variant: 'danger',
-      onConfirm: async () => {
-        try {
-          await deleteSheetRow(spreadsheetId, sheetId, student.rowIndex, activeToken);
-          await loadSheetData(spreadsheetId, activeToken);
-          showToast('success', `Siswa "${student.namaLengkap}" dihapus.`);
-        } catch (err) {
-          handleApiError(err);
-        }
+      onConfirm: () => {
+        const ok = persistSchoolData((prev) => ({
+          ...prev,
+          students: prev.students.filter((s) => s.rowIndex !== student.rowIndex),
+        }));
+        if (ok) showToast('success', `Siswa "${student.namaLengkap}" dihapus.`);
       },
     });
   };
@@ -579,69 +246,205 @@ export default function App() {
     activity: Omit<ActivityTypeRecord, 'rowIndex'>,
     existingRow?: ActivityTypeRecord
   ) => {
-    const activeToken = getAccessToken() || token;
-    if (!activeToken || !spreadsheetId) return;
-    setConfirmState({
-      open: true,
-      title: existingRow
-        ? `Perbarui kegiatan "${activity.namaKegiatan}"?`
-        : `Tambahkan kegiatan "${activity.namaKegiatan}"?`,
-      description: existingRow
-        ? `Data pada baris ${existingRow.rowIndex} di tab Jenis_Kegiatan akan diperbarui.`
-        : 'Jenis kegiatan baru akan ditambahkan ke tab Jenis_Kegiatan.',
-      details: [
-        { label: 'Kategori', value: activity.kategori },
-        { label: 'Tarif / Siswa', value: formatRupiah(activity.nominal) },
-        { label: 'Target Kelas', value: activity.targetKelas },
-      ],
-      confirmLabel: existingRow ? 'Perbarui Kegiatan' : 'Simpan Kegiatan',
-      onConfirm: async () => {
-        try {
-          if (existingRow) {
-            await updateActivity(
-              spreadsheetId,
-              { ...activity, rowIndex: existingRow.rowIndex },
-              activeToken
-            );
-          } else {
-            await appendActivity(spreadsheetId, activity, activeToken);
-          }
-          await loadSheetData(spreadsheetId, activeToken);
-          showToast(
-            'success',
-            existingRow
-              ? 'Jenis kegiatan berhasil diperbarui.'
-              : 'Jenis kegiatan baru berhasil ditambahkan.'
-          );
-        } catch (err) {
-          handleApiError(err);
-        }
-      },
+    const ok = persistSchoolData((prev) => {
+      if (existingRow) {
+        return {
+          ...prev,
+          activities: prev.activities.map((a) =>
+            a.rowIndex === existingRow.rowIndex
+              ? { ...activity, rowIndex: existingRow.rowIndex }
+              : a
+          ),
+        };
+      }
+      const nextIdx = nextRowIndex(prev.activities);
+      return {
+        ...prev,
+        activities: [...prev.activities, { ...activity, rowIndex: nextIdx }],
+      };
     });
+    if (ok) {
+      showToast(
+        'success',
+        existingRow
+          ? 'Jenis kegiatan berhasil diperbarui.'
+          : 'Jenis kegiatan baru berhasil ditambahkan.'
+      );
+    }
   };
 
   const handleDeleteActivity = (activity: ActivityTypeRecord) => {
-    const activeToken = getAccessToken() || token;
-    const sheetId = sheetIdMap[TAB_ACTIVITIES];
-    if (!activeToken || !spreadsheetId || sheetId === undefined) return;
     setConfirmState({
       open: true,
       title: `Hapus jenis kegiatan "${activity.namaKegiatan}"?`,
       description:
-        'Baris kegiatan akan dihapus dari tab Jenis_Kegiatan. Riwayat pembayaran sebelumnya tetap aman.',
+        'Jenis kegiatan akan dihapus dari daftar. Riwayat pembayaran sebelumnya tetap tersimpan.',
       details: [
         { label: 'Tarif', value: formatRupiah(activity.nominal) },
         { label: 'Target Kelas', value: activity.targetKelas },
       ],
       confirmLabel: 'Hapus Kegiatan',
       variant: 'danger',
-      onConfirm: async () => {
+      onConfirm: () => {
+        const ok = persistSchoolData((prev) => ({
+          ...prev,
+          activities: prev.activities.filter((a) => a.rowIndex !== activity.rowIndex),
+        }));
+        if (ok) showToast('success', 'Jenis kegiatan berhasil dihapus.');
+      },
+    });
+  };
+
+  const handleDownloadBackup = () => {
+    downloadBackupJson(schoolData, customLogo);
+    showToast('success', 'File backup berhasil diunduh.');
+  };
+
+  const handleRestoreBackup = (file: File) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = parseBackupJson(String(reader.result ?? ''));
+        setConfirmState({
+          open: true,
+          title: 'Pulihkan data dari file backup?',
+          description:
+            'Data saat ini di browser akan diganti dengan isi file backup. Pastikan file yang dipilih sudah benar.',
+          details: [
+            { label: 'Nama Sekolah', value: parsed.data.settings.namaSekolah },
+            { label: 'Total Siswa', value: `${parsed.data.students.length} siswa` },
+            { label: 'Bayar SPP', value: `${parsed.data.sppPayments.length} baris` },
+            { label: 'Bayar Kegiatan', value: `${parsed.data.activityPayments.length} baris` },
+            ...(parsed.exportedAt
+              ? [{ label: 'Tanggal Backup', value: formatDateIndo(parsed.exportedAt) }]
+              : []),
+          ],
+          confirmLabel: 'Ya, Pulihkan Data',
+          onConfirm: () => {
+            try {
+              saveLocalSchoolData(parsed.data);
+              setSchoolData(parsed.data);
+              if (parsed.customLogo !== undefined) {
+                setCustomLogo(parsed.customLogo);
+                try {
+                  if (parsed.customLogo) {
+                    localStorage.setItem(CUSTOM_LOGO_STORAGE_KEY, parsed.customLogo);
+                  } else {
+                    localStorage.removeItem(CUSTOM_LOGO_STORAGE_KEY);
+                  }
+                } catch {
+                  // ignore logo quota errors
+                }
+              }
+              showToast('success', 'Data berhasil dipulihkan dari file backup.');
+            } catch (err) {
+              showToast(
+                'error',
+                err instanceof Error ? err.message : 'Gagal menyimpan data hasil backup.'
+              );
+            }
+          },
+        });
+      } catch (err) {
+        showToast(
+          'error',
+          err instanceof Error ? err.message : 'Gagal membaca file backup.'
+        );
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const handleExportStudentsCsv = () => {
+    downloadCsv(
+      `Data_Siswa_${getTodayISO()}.csv`,
+      ['NIS', 'Nama Lengkap', 'Kelas', 'Nama Wali', 'No HP Wali', 'Nominal SPP', 'Status'],
+      schoolData.students.map((s) => [
+        s.nis,
+        s.namaLengkap,
+        s.kelas,
+        s.namaWali,
+        s.noHpWali,
+        s.nominalSpp,
+        s.status,
+      ])
+    );
+    showToast('success', 'CSV data siswa berhasil diunduh.');
+  };
+
+  const handleExportTransactionsCsv = () => {
+    const rows: (string | number)[][] = [
+      ...schoolData.sppPayments.map((p) => [
+        'SPP',
+        p.idTransaksi,
+        p.tanggalBayar,
+        p.nis,
+        p.namaSiswa,
+        p.kelas,
+        `${p.bulan} (${p.tahunAjaran})`,
+        p.nominal,
+        p.metode,
+        p.petugas,
+        p.catatan,
+      ]),
+      ...schoolData.activityPayments.map((p) => [
+        'Kegiatan',
+        p.idTransaksi,
+        p.tanggalBayar,
+        p.nis,
+        p.namaSiswa,
+        p.kelas,
+        p.namaKegiatan,
+        p.nominal,
+        p.metode,
+        p.petugas,
+        p.catatan,
+      ]),
+    ];
+    downloadCsv(
+      `Semua_Pembayaran_${getTodayISO()}.csv`,
+      [
+        'Jenis',
+        'No Transaksi',
+        'Tanggal Bayar',
+        'NIS',
+        'Nama Siswa',
+        'Kelas',
+        'Rincian',
+        'Nominal',
+        'Metode',
+        'Petugas',
+        'Catatan',
+      ],
+      rows
+    );
+    showToast('success', 'CSV semua pembayaran berhasil diunduh.');
+  };
+
+  const handleResetAllData = () => {
+    setConfirmState({
+      open: true,
+      title: 'Hapus seluruh data lokal?',
+      description:
+        'Semua data siswa, pembayaran SPP, jenis kegiatan, dan pembayaran kegiatan di browser ini akan dikosongkan. Tindakan ini tidak bisa dibatalkan tanpa file backup.',
+      details: [
+        { label: 'Siswa', value: `${schoolData.students.length} siswa` },
+        { label: 'Transaksi SPP', value: `${schoolData.sppPayments.length} baris` },
+        { label: 'Transaksi Kegiatan', value: `${schoolData.activityPayments.length} baris` },
+      ],
+      confirmLabel: 'Ya, Kosongkan Semua',
+      variant: 'danger',
+      onConfirm: () => {
+        const empty = createEmptySchoolData();
         try {
-          await deleteSheetRow(spreadsheetId, sheetId, activity.rowIndex, activeToken);
-          await loadSheetData(spreadsheetId, activeToken);
-          showToast('success', 'Jenis kegiatan berhasil dihapus.');
+          saveLocalSchoolData(empty);
+          setSchoolData(empty);
+          showToast('success', 'Semua data lokal telah dikosongkan.');
         } catch (err) {
-          handleApiError(err);
+          showToast(
+            'error',
+            err instanceof Error ? err.message : 'Gagal menghapus data lokal.'
+          );
         }
       },
     });
@@ -651,46 +454,6 @@ export default function App() {
     setActiveTab('pembayaran');
     setPaymentPrefill({ id: Date.now(), subTab, nis });
   };
-
-  // --- Gate Screens ---
-
-  if (isCheckingAuth) {
-    return (
-      <div className="flex min-h-screen items-center justify-center text-sm text-[#334155]">
-        <Loader2 className="mr-2.5 h-4 w-4 animate-spin text-[#1D4ED8]" />
-        <span>Memeriksa sesi akun...</span>
-      </div>
-    );
-  }
-
-  if (needsAuth) {
-    return (
-      <SignedOutLanding
-        logoSrc={effectiveLogo}
-        onSignIn={handleLogin}
-        isSigningIn={isLoggingIn}
-        notice={authNotice}
-      />
-    );
-  }
-
-  if (!spreadsheetId || (!spreadsheetInfo && !isLoadingData)) {
-    return (
-      <>
-        <ConnectSheetView
-          logoSrc={effectiveLogo}
-          userName={user?.displayName ?? ''}
-          userEmail={user?.email ?? ''}
-          onCreateNew={handleCreateSpreadsheet}
-          onConnectExisting={handleConnectExisting}
-          onLogout={handleLogout}
-          errorMessage={sheetError}
-          onClearError={() => setSheetError(null)}
-        />
-        <ConfirmModal state={confirmState} onClose={() => setConfirmState(null)} />
-      </>
-    );
-  }
 
   const pageTitleMap: Record<NavTab, string> = {
     ringkasan: 'Ringkasan',
@@ -745,20 +508,22 @@ export default function App() {
         <div className="border-t border-blue-100/80 p-4">
           <div className="glass-subtle rounded-xl p-3">
             <div className="flex items-center gap-2 text-xs text-[#475569]">
-              <FileSpreadsheet className="h-3.5 w-3.5 shrink-0 text-[#1D4ED8]" />
+              <HardDrive className="h-3.5 w-3.5 shrink-0 text-[#1D4ED8]" />
               <span className="truncate font-semibold text-[#0F2952]">
-                {spreadsheetInfo?.title || 'Spreadsheet'}
+                Penyimpanan Lokal
               </span>
             </div>
-            <p className="mt-1 truncate text-[11px] text-[#64748B]">{user?.email}</p>
+            <p className="mt-1 text-[11px] text-[#64748B]">
+              Tersimpan otomatis di perangkat ini tanpa login.
+            </p>
           </div>
           <button
             type="button"
-            onClick={handleLogout}
-            className="mt-3 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-blue-200/80 bg-white/75 text-xs font-medium text-[#334155] transition-colors hover:bg-white hover:text-[#0F172A]"
+            onClick={handleDownloadBackup}
+            className="mt-3 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-blue-200/80 bg-white/75 text-xs font-semibold text-[#1E3A8A] transition-colors hover:bg-white hover:text-[#0F2952]"
           >
-            <LogOut className="h-3.5 w-3.5" />
-            <span>Keluar</span>
+            <Download className="h-3.5 w-3.5" />
+            <span>Simpan Backup</span>
           </button>
         </div>
       </aside>
@@ -812,6 +577,19 @@ export default function App() {
                 );
               })}
             </nav>
+            <div className="border-t border-blue-100/80 p-4">
+              <button
+                type="button"
+                onClick={() => {
+                  handleDownloadBackup();
+                  setMobileMenuOpen(false);
+                }}
+                className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-blue-200 bg-white/85 text-xs font-semibold text-[#1E3A8A]"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Simpan Backup</span>
+              </button>
+            </div>
           </aside>
         </div>
       )}
@@ -843,7 +621,7 @@ export default function App() {
                 <span className="hidden sm:inline" aria-hidden="true">
                   /
                 </span>
-                <span className="whitespace-nowrap font-semibold text-[#0F2952] text-sm">
+                <span className="whitespace-nowrap text-sm font-semibold text-[#0F2952]">
                   {pageTitleMap[activeTab]}
                 </span>
               </div>
@@ -853,103 +631,64 @@ export default function App() {
           <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
-              onClick={refreshData}
-              disabled={isLoadingData}
-              className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-xl border border-blue-200 bg-white/80 px-3 text-xs font-semibold text-[#1E3A8A] transition-colors hover:bg-white disabled:opacity-60"
+              onClick={handleDownloadBackup}
+              className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-xl border border-blue-200 bg-white/80 px-3 text-xs font-semibold text-[#1E3A8A] transition-colors hover:bg-white"
             >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${isLoadingData ? 'animate-spin' : ''}`}
-              />
-              <span className="hidden sm:inline">Sinkronkan</span>
+              <Download className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Backup Data</span>
             </button>
           </div>
         </header>
 
         <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 lg:px-8">
-          {sheetError && (
-            <div className="no-print mb-5 flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50/90 px-4 py-3 text-sm text-red-800 backdrop-blur-sm">
-              <div className="flex items-center gap-2">
-                <AlertCircle className="h-4 w-4 shrink-0" />
-                <span>{sheetError}</span>
-              </div>
-              <button
-                type="button"
-                onClick={refreshData}
-                className="shrink-0 whitespace-nowrap font-semibold underline"
-              >
-                Coba Lagi
-              </button>
-            </div>
+          {activeTab === 'ringkasan' && (
+            <DashboardView
+              data={schoolData}
+              onNavigate={setActiveTab}
+              onOpenKasir={(subTab) => openPayments(subTab ?? 'kasir')}
+              onViewReceipt={setReceipt}
+            />
           )}
-
-          {isLoadingData && !spreadsheetInfo ? (
-            <div className="space-y-4">
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                {[1, 2, 3, 4].map((i) => (
-                  <div
-                    key={i}
-                    className="glass-panel h-28 animate-pulse rounded-2xl"
-                  />
-                ))}
-              </div>
-              <div className="glass-panel h-64 animate-pulse rounded-2xl" />
-            </div>
-          ) : (
-            <>
-              {activeTab === 'ringkasan' && (
-                <DashboardView
-                  data={schoolData}
-                  onNavigate={setActiveTab}
-                  onOpenKasir={(subTab) => openPayments(subTab ?? 'kasir')}
-                  onViewReceipt={setReceipt}
-                />
-              )}
-              {activeTab === 'pembayaran' && (
-                <PaymentsView
-                  data={schoolData}
-                  defaultPetugas={user?.displayName ?? ''}
-                  prefill={paymentPrefill}
-                  onSubmitUnifiedPayment={handleSubmitUnifiedPayment}
-                  onDeleteGroupedTx={handleDeleteGroupedTx}
-                  onSaveActivity={handleSaveActivity}
-                  onDeleteActivity={handleDeleteActivity}
-                  onViewReceipt={setReceipt}
-                />
-              )}
-              {activeTab === 'siswa' && (
-                <StudentsView
-                  data={schoolData}
-                  onAddStudents={handleAddStudents}
-                  onUpdateStudent={handleUpdateStudent}
-                  onDeleteStudent={handleDeleteStudent}
-                  onPayForStudent={(nis) => openPayments('kasir', nis)}
-                />
-              )}
-              {activeTab === 'laporan' && (
-                <ReportsView
-                  data={schoolData}
-                  logoSrc={effectiveLogo}
-                  onViewReceipt={setReceipt}
-                />
-              )}
-              {activeTab === 'pengaturan' && spreadsheetInfo && (
-                <SettingsView
-                  settings={schoolData.settings}
-                  spreadsheet={spreadsheetInfo}
-                  userEmail={user?.email ?? ''}
-                  logoSrc={customLogo}
-                  onUpdateLocalLogo={handleUpdateLocalLogo}
-                  onSaveSettings={handleSaveSettings}
-                  onRefresh={refreshData}
-                  onChangeSpreadsheet={() => {
-                    saveSpreadsheetPointer(null);
-                    setSpreadsheetInfo(null);
-                    setSchoolData(EMPTY_DATA);
-                  }}
-                  onLogout={handleLogout}
-                />
-              )}
-            </>
+          {activeTab === 'pembayaran' && (
+            <PaymentsView
+              data={schoolData}
+              defaultPetugas={schoolData.settings.namaBendahara || 'Bendahara'}
+              prefill={paymentPrefill}
+              onSubmitUnifiedPayment={handleSubmitUnifiedPayment}
+              onDeleteGroupedTx={handleDeleteGroupedTx}
+              onSaveActivity={handleSaveActivity}
+              onDeleteActivity={handleDeleteActivity}
+              onViewReceipt={setReceipt}
+            />
+          )}
+          {activeTab === 'siswa' && (
+            <StudentsView
+              data={schoolData}
+              onAddStudents={handleAddStudents}
+              onUpdateStudent={handleUpdateStudent}
+              onDeleteStudent={handleDeleteStudent}
+              onPayForStudent={(nis) => openPayments('kasir', nis)}
+            />
+          )}
+          {activeTab === 'laporan' && (
+            <ReportsView
+              data={schoolData}
+              logoSrc={effectiveLogo}
+              onViewReceipt={setReceipt}
+            />
+          )}
+          {activeTab === 'pengaturan' && (
+            <SettingsView
+              data={schoolData}
+              logoSrc={customLogo}
+              onUpdateLocalLogo={handleUpdateLocalLogo}
+              onSaveSettings={handleSaveSettings}
+              onDownloadBackup={handleDownloadBackup}
+              onRestoreBackup={handleRestoreBackup}
+              onExportStudentsCsv={handleExportStudentsCsv}
+              onExportTransactionsCsv={handleExportTransactionsCsv}
+              onResetAllData={handleResetAllData}
+            />
           )}
         </main>
       </div>
