@@ -1,0 +1,6 @@
+{
+  "name": "KasSekolah — Pembayaran SPP & Uang Kegiatan",
+  "description": "Aplikasi web administrasi sekolah untuk mengelola data siswa, pembayaran SPP bulanan, dan uang kegiatan yang terhubung langsung ke Google Sheets.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
