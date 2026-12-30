@@ -16,7 +16,8 @@ import { SchoolLogo } from '../SchoolLogo';
 interface SettingsViewProps {
   settings: SchoolSettings;
   spreadsheet: SpreadsheetInfo;
-  connectionMode: 'oauth' | 'apps_script';
+  connectionMode: 'oauth' | 'apps_script' | 'gas_direct';
+  appsScriptUrl?: string | null;
   userEmail: string;
   logoSrc: string | null;
   onUpdateLocalLogo: (dataUrl: string | null) => void;
@@ -33,6 +34,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
   spreadsheet,
   connectionMode,
+  appsScriptUrl,
   userEmail,
   logoSrc,
   onUpdateLocalLogo,
@@ -46,6 +48,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 }) => {
   const [form, setForm] = useState<SchoolSettings>(settings);
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const [copiedShareLink, setCopiedShareLink] = useState(false);
   const [logoError, setLogoError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -117,6 +120,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       await navigator.clipboard.writeText(spreadsheet.url);
       setCopiedUrl(true);
       setTimeout(() => setCopiedUrl(false), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handleCopyShareLink = async () => {
+    if (!appsScriptUrl) return;
+    try {
+      const shareUrl = `${window.location.origin}${window.location.pathname}?script=${encodeURIComponent(
+        appsScriptUrl
+      )}`;
+      await navigator.clipboard.writeText(shareUrl);
+      setCopiedShareLink(true);
+      setTimeout(() => setCopiedShareLink(false), 2500);
     } catch {
       // ignore clipboard errors
     }
@@ -319,9 +336,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div>
               <span className="text-[#64748B]">Mode Koneksi</span>
               <p className="mt-0.5 font-semibold text-[#1D4ED8]">
-                {connectionMode === 'apps_script'
-                  ? 'Google Apps Script (Tanpa Pop-up)'
-                  : 'Login Google Resmi (Sheets API)'}
+                {connectionMode === 'gas_direct'
+                  ? 'Langsung di Google Apps Script (Tanpa Pop-up)'
+                  : connectionMode === 'apps_script'
+                    ? 'Google Apps Script (Tanpa Pop-up)'
+                    : 'Login Google Resmi (Sheets API)'}
               </p>
             </div>
             <div>
@@ -364,6 +383,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <RefreshCw className="h-3.5 w-3.5" />
               <span>Muat Ulang Data</span>
             </button>
+            {connectionMode === 'apps_script' && appsScriptUrl && (
+              <button
+                type="button"
+                onClick={handleCopyShareLink}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#1D4ED8] to-[#1E40AF] px-3.5 text-xs font-semibold text-white shadow-xs hover:from-[#1E40AF] hover:to-[#0F2952]"
+              >
+                {copiedShareLink ? (
+                  <>
+                    <Check className="h-3.5 w-3.5" />
+                    <span>Link Komputer Lain Disalin</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" />
+                    <span>Salin Link Komputer Lain</span>
+                  </>
+                )}
+              </button>
+            )}
             {connectionMode === 'oauth' && (
               <button
                 type="button"
@@ -411,28 +449,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
 
-        <div className="glass-panel rounded-2xl p-6">
-          <h3 className="text-sm font-semibold text-[#0F2952]">
-            {connectionMode === 'apps_script' ? 'Koneksi Apps Script' : 'Akun Google'}
-          </h3>
-          <p className="mt-1 text-xs text-[#475569]">
-            {connectionMode === 'apps_script'
-              ? 'Terhubung lewat URL Aplikasi Web Google Apps Script.'
-              : userEmail}
-          </p>
-          <button
-            type="button"
-            onClick={onLogout}
-            className="mt-4 inline-flex h-9 items-center gap-1.5 rounded-xl border border-red-200 bg-red-50/80 px-3.5 text-xs font-medium text-red-700 hover:bg-red-100"
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            <span>
+        {connectionMode !== 'gas_direct' && (
+          <div className="glass-panel rounded-2xl p-6">
+            <h3 className="text-sm font-semibold text-[#0F2952]">
+              {connectionMode === 'apps_script' ? 'Koneksi Apps Script' : 'Akun Google'}
+            </h3>
+            <p className="mt-1 text-xs text-[#475569]">
               {connectionMode === 'apps_script'
-                ? 'Putuskan Koneksi'
-                : 'Keluar Akun Google'}
-            </span>
-          </button>
-        </div>
+                ? 'Terhubung lewat URL Aplikasi Web Google Apps Script.'
+                : userEmail}
+            </p>
+            <button
+              type="button"
+              onClick={onLogout}
+              className="mt-4 inline-flex h-9 items-center gap-1.5 rounded-xl border border-red-200 bg-red-50/80 px-3.5 text-xs font-medium text-red-700 hover:bg-red-100"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span>
+                {connectionMode === 'apps_script'
+                  ? 'Putuskan Koneksi'
+                  : 'Keluar Akun Google'}
+              </span>
+            </button>
+          </div>
+        )}
       </section>
     </div>
   );

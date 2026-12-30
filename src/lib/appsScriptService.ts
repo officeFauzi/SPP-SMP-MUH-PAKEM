@@ -134,14 +134,14 @@ export function isValidAppsScriptUrl(url: string): boolean {
   );
 }
 
-interface RawAppsScriptResponse {
+export interface RawAppsScriptResponse {
   ok: boolean;
   error?: string;
   info?: SpreadsheetInfo;
   tabs?: Record<string, (string | number)[][]>;
 }
 
-function parseAppsScriptTabs(
+export function parseAppsScriptTabs(
   tabs: Record<string, (string | number)[][]>,
   fallbackSchoolName = 'SMP Anda'
 ): SchoolData {
@@ -303,7 +303,7 @@ async function callAppsScript(
 }
 
 export function fetchAppsScriptData(url: string) {
-  return callAppsScript(url);
+  return callAppsScript(url, { action: 'read' });
 }
 
 export function appsScriptSaveSettings(url: string, settings: SchoolSettings) {

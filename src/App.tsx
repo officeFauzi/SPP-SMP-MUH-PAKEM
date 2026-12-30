@@ -64,6 +64,14 @@ import {
   appsScriptUpdateRow,
   fetchAppsScriptData,
 } from './lib/appsScriptService';
+import {
+  gasAppendRows,
+  gasDeleteRows,
+  gasReadAll,
+  gasSaveSettings,
+  gasUpdateRow,
+  isGasEnvironment,
+} from './lib/gasBridge';
 import { CUSTOM_LOGO_STORAGE_KEY, downloadBackupJson } from './lib/localStore';
 import {
   downloadCsv,
@@ -122,16 +130,37 @@ export default function App() {
   const [authNotice, setAuthNotice] = useState<string | null>(null);
 
   // Zero-popup alternative connection via Google Apps Script Web App URL
+  // Also supports auto-connect links like: https://app-anda.vercel.app/?script=https://script.google.com/macros/s/.../exec
   const [appsScriptUrl, setAppsScriptUrl] = useState<string | null>(() => {
     try {
+      const params = new URLSearchParams(window.location.search);
+      const fromUrl = params.get('script')?.trim();
+      if (
+        fromUrl &&
+        /^https:\/\/script\.google\.com\/macros\/s\/[a-zA-Z0-9_-]+\/exec/.test(
+          fromUrl
+        )
+      ) {
+        localStorage.setItem(APPS_SCRIPT_STORAGE_KEY, fromUrl);
+        params.delete('script');
+        const nextQuery = params.toString();
+        const nextPath = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
+        window.history.replaceState({}, '', nextPath);
+        return fromUrl;
+      }
       return localStorage.getItem(APPS_SCRIPT_STORAGE_KEY);
     } catch {
       return null;
     }
   });
+  const isGasDirect = isGasEnvironment();
   const [isConnectingScript, setIsConnectingScript] = useState(false);
   const [scriptError, setScriptError] = useState<string | null>(null);
-  const connectionMode: 'oauth' | 'apps_script' = appsScriptUrl ? 'apps_script' : 'oauth';
+  const connectionMode: 'oauth' | 'apps_script' | 'gas_direct' = isGasDirect
+    ? 'gas_direct'
+    : appsScriptUrl
+      ? 'apps_script'
+      : 'oauth';
 
   const [spreadsheetId, setSpreadsheetId] = useState<string | null>(() => {
     try {
@@ -228,9 +257,39 @@ export default function App() {
     }
   };
 
-  // Load saved Apps Script session automatically (no pop-up required)
+  // Load native Google Apps Script OR saved Apps Script URL session automatically (no pop-up required)
   useEffect(() => {
     let active = true;
+    if (isGasDirect) {
+      setIsCheckingAuth(true);
+      setIsLoadingData(true);
+      gasReadAll()
+        .then((res) => {
+          if (!active) return;
+          setSpreadsheetInfo(res.info);
+          setSchoolData(res.data);
+          setNeedsAuth(false);
+          setSheetError(null);
+        })
+        .catch((err) => {
+          if (!active) return;
+          setSheetError(
+            err instanceof Error
+              ? err.message
+              : 'Gagal memuat data dari Google Sheets.'
+          );
+          setNeedsAuth(false);
+        })
+        .finally(() => {
+          if (!active) return;
+          setIsLoadingData(false);
+          setIsCheckingAuth(false);
+        });
+      return () => {
+        active = false;
+      };
+    }
+
     if (appsScriptUrl) {
       setIsCheckingAuth(true);
       setIsLoadingData(true);
@@ -279,7 +338,7 @@ export default function App() {
       active = false;
       unsubscribe();
     };
-  }, [appsScriptUrl]);
+  }, [appsScriptUrl, isGasDirect]);
 
   const loadSheetData = useCallback(
     async (id: string, accessToken: string) => {
@@ -501,6 +560,21 @@ export default function App() {
   };
 
   const refreshData = async () => {
+    if (connectionMode === 'gas_direct') {
+      setIsLoadingData(true);
+      setSheetError(null);
+      try {
+        const res = await gasReadAll();
+        setSpreadsheetInfo(res.info);
+        setSchoolData(res.data);
+        showToast('success', 'Data diperbarui dari Google Sheets.');
+      } catch (err) {
+        handleApiError(err);
+      } finally {
+        setIsLoadingData(false);
+      }
+      return;
+    }
     if (connectionMode === 'apps_script' && appsScriptUrl) {
       setIsLoadingData(true);
       setSheetError(null);
@@ -531,7 +605,7 @@ export default function App() {
     if (connectionMode === 'oauth') {
       const activeToken = getAccessToken() || token;
       if (!activeToken || !spreadsheetId) return;
-    } else if (!appsScriptUrl) return;
+    } else if (connectionMode === 'apps_script' && !appsScriptUrl) return;
 
     const details: { label: string; value: string }[] = [
       { label: 'No. Kuitansi', value: onSuccessReceipt.idTransaksi },
@@ -566,7 +640,49 @@ export default function App() {
       confirmLabel: 'Simpan & Buka Kuitansi',
       onConfirm: async () => {
         try {
-          if (connectionMode === 'apps_script' && appsScriptUrl) {
+          if (connectionMode === 'gas_direct') {
+            let latest = null;
+            if (sppRows.length > 0) {
+              latest = await gasAppendRows(
+                TAB_SPP,
+                sppRows.map((p) => [
+                  p.idTransaksi,
+                  normalizeSheetDate(p.tanggalBayar),
+                  p.nis,
+                  p.namaSiswa,
+                  p.kelas,
+                  p.bulan,
+                  p.tahunAjaran,
+                  p.nominal,
+                  p.metode,
+                  p.petugas,
+                  p.catatan,
+                ])
+              );
+            }
+            if (activityRows.length > 0) {
+              latest = await gasAppendRows(
+                TAB_ACTIVITY_PAYMENTS,
+                activityRows.map((p) => [
+                  p.idTransaksi,
+                  normalizeSheetDate(p.tanggalBayar),
+                  p.nis,
+                  p.namaSiswa,
+                  p.kelas,
+                  p.idKegiatan,
+                  p.namaKegiatan,
+                  p.nominal,
+                  p.metode,
+                  p.petugas,
+                  p.catatan,
+                ])
+              );
+            }
+            if (latest) {
+              setSpreadsheetInfo(latest.info);
+              setSchoolData(latest.data);
+            }
+          } else if (connectionMode === 'apps_script' && appsScriptUrl) {
             let latest = null;
             if (sppRows.length > 0) {
               latest = await appsScriptAppendRows(
@@ -653,7 +769,18 @@ export default function App() {
       variant: 'danger',
       onConfirm: async () => {
         try {
-          if (connectionMode === 'apps_script' && appsScriptUrl) {
+          if (connectionMode === 'gas_direct') {
+            const deletions = [
+              ...tx.sppRows.map((r) => ({ tab: TAB_SPP, rowIndex: r.rowIndex })),
+              ...tx.activityRows.map((r) => ({
+                tab: TAB_ACTIVITY_PAYMENTS,
+                rowIndex: r.rowIndex,
+              })),
+            ];
+            const res = await gasDeleteRows(deletions);
+            setSpreadsheetInfo(res.info);
+            setSchoolData(res.data);
+          } else if (connectionMode === 'apps_script' && appsScriptUrl) {
             const deletions = [
               ...tx.sppRows.map((r) => ({ tab: TAB_SPP, rowIndex: r.rowIndex })),
               ...tx.activityRows.map((r) => ({
@@ -706,7 +833,11 @@ export default function App() {
       confirmLabel: 'Simpan Pengaturan',
       onConfirm: async () => {
         try {
-          if (connectionMode === 'apps_script' && appsScriptUrl) {
+          if (connectionMode === 'gas_direct') {
+            const res = await gasSaveSettings(next);
+            setSpreadsheetInfo(res.info);
+            setSchoolData(res.data);
+          } else if (connectionMode === 'apps_script' && appsScriptUrl) {
             const res = await appsScriptSaveSettings(appsScriptUrl, next);
             setSpreadsheetInfo(res.info);
             setSchoolData(res.data);
@@ -747,7 +878,22 @@ export default function App() {
       confirmLabel: isBulk ? `Impor ${students.length} Siswa` : 'Simpan Siswa',
       onConfirm: async () => {
         try {
-          if (connectionMode === 'apps_script' && appsScriptUrl) {
+          if (connectionMode === 'gas_direct') {
+            const res = await gasAppendRows(
+              TAB_STUDENTS,
+              students.map((s) => [
+                s.nis,
+                s.namaLengkap,
+                s.kelas,
+                s.namaWali,
+                s.noHpWali,
+                s.nominalSpp,
+                s.status,
+              ])
+            );
+            setSpreadsheetInfo(res.info);
+            setSchoolData(res.data);
+          } else if (connectionMode === 'apps_script' && appsScriptUrl) {
             const res = await appsScriptAppendRows(
               appsScriptUrl,
               TAB_STUDENTS,
@@ -791,7 +937,19 @@ export default function App() {
       confirmLabel: 'Perbarui Data',
       onConfirm: async () => {
         try {
-          if (connectionMode === 'apps_script' && appsScriptUrl) {
+          if (connectionMode === 'gas_direct') {
+            const res = await gasUpdateRow(TAB_STUDENTS, student.rowIndex, [
+              student.nis,
+              student.namaLengkap,
+              student.kelas,
+              student.namaWali,
+              student.noHpWali,
+              student.nominalSpp,
+              student.status,
+            ]);
+            setSpreadsheetInfo(res.info);
+            setSchoolData(res.data);
+          } else if (connectionMode === 'apps_script' && appsScriptUrl) {
             const res = await appsScriptUpdateRow(
               appsScriptUrl,
               TAB_STUDENTS,
@@ -836,7 +994,13 @@ export default function App() {
       variant: 'danger',
       onConfirm: async () => {
         try {
-          if (connectionMode === 'apps_script' && appsScriptUrl) {
+          if (connectionMode === 'gas_direct') {
+            const res = await gasDeleteRows([
+              { tab: TAB_STUDENTS, rowIndex: student.rowIndex },
+            ]);
+            setSpreadsheetInfo(res.info);
+            setSchoolData(res.data);
+          } else if (connectionMode === 'apps_script' && appsScriptUrl) {
             const res = await appsScriptDeleteRows(appsScriptUrl, [
               { tab: TAB_STUDENTS, rowIndex: student.rowIndex },
             ]);
@@ -877,7 +1041,22 @@ export default function App() {
       confirmLabel: existingRow ? 'Perbarui Kegiatan' : 'Simpan Kegiatan',
       onConfirm: async () => {
         try {
-          if (connectionMode === 'apps_script' && appsScriptUrl) {
+          if (connectionMode === 'gas_direct') {
+            const row = [
+              activity.idKegiatan,
+              activity.namaKegiatan,
+              activity.kategori,
+              activity.nominal,
+              normalizeSheetDate(activity.batasBayar),
+              activity.targetKelas,
+              activity.keterangan,
+            ];
+            const res = existingRow
+              ? await gasUpdateRow(TAB_ACTIVITIES, existingRow.rowIndex, row)
+              : await gasAppendRows(TAB_ACTIVITIES, [row]);
+            setSpreadsheetInfo(res.info);
+            setSchoolData(res.data);
+          } else if (connectionMode === 'apps_script' && appsScriptUrl) {
             const row = [
               activity.idKegiatan,
               activity.namaKegiatan,
@@ -938,7 +1117,13 @@ export default function App() {
       variant: 'danger',
       onConfirm: async () => {
         try {
-          if (connectionMode === 'apps_script' && appsScriptUrl) {
+          if (connectionMode === 'gas_direct') {
+            const res = await gasDeleteRows([
+              { tab: TAB_ACTIVITIES, rowIndex: activity.rowIndex },
+            ]);
+            setSpreadsheetInfo(res.info);
+            setSchoolData(res.data);
+          } else if (connectionMode === 'apps_script' && appsScriptUrl) {
             const res = await appsScriptDeleteRows(appsScriptUrl, [
               { tab: TAB_ACTIVITIES, rowIndex: activity.rowIndex },
             ]);
@@ -1140,19 +1325,23 @@ export default function App() {
               </span>
             </div>
             <p className="mt-1 truncate text-[11px] text-[#64748B]">
-              {connectionMode === 'apps_script'
-                ? 'Mode Apps Script'
-                : user?.email}
+              {connectionMode === 'gas_direct'
+                ? 'Terhubung Langsung'
+                : connectionMode === 'apps_script'
+                  ? 'Mode Apps Script'
+                  : user?.email}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="mt-3 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-blue-200/80 bg-white/75 text-xs font-medium text-[#334155] transition-colors hover:bg-white hover:text-[#0F2952]"
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            <span>{connectionMode === 'apps_script' ? 'Putuskan' : 'Keluar'}</span>
-          </button>
+          {connectionMode !== 'gas_direct' && (
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="mt-3 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-blue-200/80 bg-white/75 text-xs font-medium text-[#334155] transition-colors hover:bg-white hover:text-[#0F2952]"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span>{connectionMode === 'apps_script' ? 'Putuskan' : 'Keluar'}</span>
+            </button>
+          )}
         </div>
       </aside>
 
@@ -1205,16 +1394,18 @@ export default function App() {
                 );
               })}
             </nav>
-            <div className="border-t border-blue-100/80 p-4">
-              <button
-                type="button"
-                onClick={handleLogout}
-                className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-blue-200 bg-white/85 text-xs font-medium text-[#334155]"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-                <span>{connectionMode === 'apps_script' ? 'Putuskan' : 'Keluar'}</span>
-              </button>
-            </div>
+            {connectionMode !== 'gas_direct' && (
+              <div className="border-t border-blue-100/80 p-4">
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-blue-200 bg-white/85 text-xs font-medium text-[#334155]"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  <span>{connectionMode === 'apps_script' ? 'Putuskan' : 'Keluar'}</span>
+                </button>
+              </div>
+            )}
           </aside>
         </div>
       )}
@@ -1342,6 +1533,7 @@ export default function App() {
                   settings={schoolData.settings}
                   spreadsheet={spreadsheetInfo}
                   connectionMode={connectionMode}
+                  appsScriptUrl={appsScriptUrl}
                   userEmail={user?.email ?? ''}
                   logoSrc={customLogo}
                   onUpdateLocalLogo={handleUpdateLocalLogo}
